@@ -27,6 +27,8 @@ public sealed class RemoteServer : IAsyncDisposable
     private readonly ViewingMode viewing;
     private readonly ComputerHub computer;
     internal ComputerHub ComputerForSettings=>computer;
+    private readonly ScenarioRunner scenarios;
+    internal ScenarioStore ScenariosForSettings=>scenarios.Store;
     private readonly Func<DateTimeOffset>? timerClock;
     internal Task TickTimerAsync() => pcTimer?.TickAsync() ?? Task.CompletedTask;
     public bool ViewingEnabled => viewing.Enabled;
@@ -38,10 +40,13 @@ public sealed class RemoteServer : IAsyncDisposable
     public string[] Addresses => NetworkAddresses().Select(ip => $"http://{ip}:{Port}").ToArray();
 
     public RemoteServer(TrustStore trust, IDesktopControls controls, Func<string, string, Task<bool>> approve, Func<bool>? allowInput = null, ViewingMode? viewingMode = null, Func<DateTimeOffset>? timerClock = null)
-    { this.trust = trust; this.controls = controls; this.approve = approve; this.allowInput = allowInput ?? (() => false); browser=new(file:Path.Combine(trust.Folder,"browser-bridge.txt")); viewing=viewingMode??new(); this.timerClock=timerClock;computer=new(trust.Folder,controls is not DesktopControls); }
+    { this.trust = trust; this.controls = controls; this.approve = approve; this.allowInput = allowInput ?? (() => false); browser=new(file:Path.Combine(trust.Folder,"browser-bridge.txt")); viewing=viewingMode??new(); this.timerClock=timerClock;computer=new(trust.Folder,controls is not DesktopControls);
+      scenarios=new(new ScenarioStore(trust.Folder),trust.IsTrusted,id=>computer.Favorites.Items.Any(item=>item.Id==id),async(step,owner)=>step.Action switch
+      {"launch"=>await Task.Run(()=>computer.Execute(new("launch",step.FavoriteId!))),"volume"=>await controls.ExecuteAsync(new("volume",Volume:step.Volume)),"viewing"=>viewing.Set(step.Enabled!.Value,owner),"timer-screen"=>pcTimer?.Start(new(step.Minutes!.Value,"display-off"),owner)==true,"display-off"=>await ExecuteDesktopAsync(new("display-off")),_=>false}); }
 
     public async Task StartAsync(int port = 8765, bool loopbackOnly = false)
     {
+        scenarios.Resume();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = Array.Empty<string>() });
         builder.Logging.ClearProviders(); // Pairing URLs and device addresses must not enter access logs.
         builder.WebHost.ConfigureKestrel(server =>
@@ -129,10 +134,10 @@ public sealed class RemoteServer : IAsyncDisposable
             var request = await context.Request.ReadFromJsonAsync<PairRequest>();
             if (request is null || request.Token is null || request.Token.Length > 64 || request.Name is null || request.Name.Length > 40)
                 return Results.BadRequest(new { error = "Некорректный запрос подключения." });
-            if (!trust.ConsumePairingToken(request.Token)) return Results.Json(new { error = "QR-код устарел или уже использован. Создай новый на ПК." }, statusCode: 403);
+            if (!trust.ConsumePairingToken(request.Token)) return Results.Json(new { error = "QR-код устарел или уже использован. Отсканируй текущий код на ПК." }, statusCode: 403);
             var name = new string(request.Name.Where(c => !char.IsControl(c)).ToArray()).Trim();
             if (name.Length == 0) name = "Телефон";
-            if (!await approve(name, address)) return Results.Json(new { error = "Подключение не подтверждено на ПК. Создай новый QR-код и попробуй снова." }, statusCode: 403);
+            if (!await approve(name, address)) return Results.Json(new { error = "Подключение не подтверждено на ПК. Отсканируй текущий QR-код на ПК." }, statusCode: 403);
             var token = trust.Add(name, address);
             context.Response.Cookies.Append("pr_session", token, new CookieOptions
             { HttpOnly = true, SameSite = SameSiteMode.Strict, Path = "/", MaxAge = TimeSpan.FromDays(30), IsEssential = true });
@@ -142,7 +147,16 @@ public sealed class RemoteServer : IAsyncDisposable
         {
             if (!trust.IsTrusted(context.Request.Cookies["pr_session"])) return Results.Unauthorized();
             viewing.CheckTrust(trust.IsTrusted);
-            return Results.Ok((await controls.ReadAsync()) with { InputEnabled = allowInput(), Timer=pcTimer.State, Browser=browser.State, ViewingMode=viewing.Enabled,ComputerPanel=computer.Read() });
+            return Results.Ok((await controls.ReadAsync()) with { InputEnabled = allowInput(), Timer=pcTimer.State, Browser=browser.State, ViewingMode=viewing.Enabled,ComputerPanel=computer.Read() with{Scenarios=scenarios.Store.Catalog} });
+        });
+        instance.MapPost("/api/scenario",async(HttpContext context)=>
+        {
+            var owner=context.Request.Cookies["pr_session"];
+            if(!trust.IsTrusted(owner))return Results.Unauthorized();
+            var request=await context.Request.ReadFromJsonAsync<ScenarioRequest>();
+            if(request?.Id is not {Length:32}||!Guid.TryParseExact(request.Id,"N",out _))return Results.BadRequest();
+            var result=await scenarios.RunAsync(request.Id,owner!);
+            return Results.Json(result,statusCode:result.Done?200:409);
         });
         instance.MapPost("/api/computer",async(HttpContext context)=>
         {
@@ -247,6 +261,7 @@ public sealed class RemoteServer : IAsyncDisposable
         .Select(a => a.Address.ToString()).Distinct().ToArray();
     public async ValueTask DisposeAsync()
     {
+        scenarios.Stop();
         browser.Stop();
         viewing.Set(false);
         if(pcTimer is not null){await pcTimer.DisposeAsync();pcTimer=null;}

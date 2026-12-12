@@ -54,3 +54,10 @@ select,input:not([type=range]):not([type=checkbox]):not([type=radio]),textarea{f
 .pc-window-copy{min-width:0;display:flex;flex-direction:column;gap:4px}.pc-window-copy b{font-size:16px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pc-window-copy>span{font-size:13px;color:var(--px-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #pc-result{min-height:36px;margin:16px 4px}#pc-favorites:empty{margin:0}
 @media(max-width:360px){.pc-favorite{padding:12px;gap:8px}.pc-favorite .pc-app-icon{width:28px;height:28px;flex-basis:28px}.pc-window-copy b{font-size:14px}}
+
+#pc-panel .section-heading h2{font-size:22px;font-weight:600;margin:0}
+#pc-scenario-add{font-size:13px;padding:8px 12px;min-height:44px}
+.pc-scenario .pc-window-copy>span{white-space:normal;line-height:1.5}
+#pc-scenario-timer{border-top:.5px solid var(--px-line);margin-top:12px;padding-top:4px}
+#pc-scenario-timer button{width:100%;font-size:14px}
+#pc-scenario-result:empty{display:none}#pc-scenario-result[data-error=true],#pc-result[data-error=true]{color:var(--px-text);font-weight:600}

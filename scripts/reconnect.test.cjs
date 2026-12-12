@@ -42,6 +42,19 @@ function harness(preferences = {}, storageUnavailable = false) {
 }
 async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
 (async () => {
+  const qr = harness(); await settle();
+  qr.env.mode = 'unauthorized'; await qr.tick(1500);
+  for (const token of ['old','new']) {
+    qr.location.hash = '#pair=' + token;
+    qr.window.emit('hashchange'); await settle();
+    assert.equal(qr.node('pairing').classList.contains('hidden'), false);
+    assert.equal(qr.node('unpaired').classList.contains('hidden'), true);
+  }
+  qr.env.mode = 'success';
+  qr.node('pair-form').emit('submit', { preventDefault() {} }); await settle();
+  assert.equal(JSON.parse(qr.requests.find(r=>r.url==='/api/pair').options.body).token, 'new');
+  qr.env.mode = 'unauthorized'; await qr.tick(1500);
+  assert.equal(qr.node('pairing').classList.contains('hidden'), true);
   const h = harness(); await settle();
   assert.equal(h.node('connection').querySelector('b').textContent, 'Подключено');
   assert.equal(h.node('volume').disabled, false);
@@ -98,6 +111,20 @@ async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); 
   assert.deepEqual(JSON.parse(computer.requests.findLast(request=>request.url==='/api/computer').options.body),{action:'launch',id:'favorite'});
   computer.env.state.computerPanel.windows=[];await computer.tick(1500);assert.equal(computer.node('pc-windows').items.length,0,'Closed windows leave the picker');
   computer.env.mode='offline';computer.window.emit('offline');await settle();assert.equal(computer.node('pc-favorites').items[0].disabled,true,'Launch is disabled offline');
+  const scenes=harness();await settle();
+  scenes.env.state={computerPanel:{windows:[],favorites:[],scenarios:[{id:'scene-one',name:'Кино',summary:'Звук 35% · Режим просмотра'}]},timer:{remaining:120,action:'display-off'}};
+  await scenes.tick(1500);
+  assert.equal(scenes.node('pc-scenario-timer').classList.contains('hidden'),false);
+  const sceneFetch=scenes.env.fetch;
+  scenes.env.fetch=(url,options)=>{if(url==='/api/scenario'){scenes.requests.push({url,options});return Promise.resolve({ok:true,json:async()=>({done:true,completed:3,total:3})});}return sceneFetch(url,options);};
+  scenes.node('pc-scenarios').items[0].emit('click');scenes.node('pc-scenarios').items[0].emit('click');await settle();
+  assert.equal(scenes.requests.filter(request=>request.url==='/api/scenario').length,1,'Repeated tap cannot duplicate an in-flight scenario');
+  assert.deepEqual(JSON.parse(scenes.requests.findLast(request=>request.url==='/api/scenario').options.body),{id:'scene-one'},'Phone sends only saved scenario ID');
+  assert.equal(scenes.node('pc-scenario-result').textContent,'Сценарий выполнен: 3 из 3 шагов.');
+  scenes.env.fetch=(url,options)=>url==='/api/scenario'?Promise.resolve({ok:false,status:409,json:async()=>({error:'Шаг 2 не выполнен. Уже выполнено: 1 из 3.'})}):sceneFetch(url,options);
+  scenes.node('pc-scenarios').items[0].emit('click');await settle();assert.equal(scenes.node('pc-scenario-result').textContent,'Шаг 2 не выполнен. Уже выполнено: 1 из 3.','Partial failure remains visible next to scenario');
+  scenes.node('pc-timer-cancel').emit('click');await settle();assert.equal(JSON.parse(scenes.requests.findLast(request=>request.url==='/api/timer').options.body).action,'cancel');
+  scenes.env.mode='offline';scenes.window.emit('offline');await settle();assert.equal(scenes.node('pc-scenarios').items[0].disabled,true);
   const picker = harness(); await settle();
   picker.env.state={browser:{connected:true,actions:[],tabs:[{id:7,title:'Chrome video',domain:'video.test'}]}};
   await picker.tick(1500);

@@ -3,7 +3,7 @@ using QRCoder;
 
 namespace PhoneRemote;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -32,7 +32,7 @@ public sealed class MainForm : Form
     private bool updating;
     private readonly CancellationTokenSource updateCancellation = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
-    private DateTimeOffset expires;
+    private bool restoring;
     private string? pairingUrl;
     private bool exitRequested;
     private bool restartRequested;
@@ -79,11 +79,11 @@ public sealed class MainForm : Form
         var left = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = Card, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         leftCard.Controls.Add(left);
         left.Controls.Add(Label("Подключить телефон", 17, FontStyle.Bold));
-        left.Controls.Add(Label("Отсканируй QR-код камерой телефона", 10, color: Muted));
+        left.Controls.Add(Label("Телефон и ПК должны быть в одной сети", 10, color: Muted));
         qr.Size = new(208, 208); qr.SizeMode = PictureBoxSizeMode.Zoom; qr.BackColor = Color.White; qr.Margin = new(50, 20, 0, 16);
         left.Controls.Add(qr);
         expiry.AutoSize = true; expiry.ForeColor = Muted; expiry.Font = new("Segoe UI", 9); expiry.Margin = new(35, 0, 0, 16); left.Controls.Add(expiry);
-        var copy = Button("Скопировать ссылку", (_, _) => { if (pairingUrl is not null) { Clipboard.SetText(pairingUrl); status.Text = "Ссылка скопирована. Открой её на телефоне."; } });
+        var copy = Button("Скопировать ссылку", (_, _) => { EnsureFreshQr(30); if (pairingUrl is not null) { Clipboard.SetText(pairingUrl); status.Text = "Ссылка скопирована. Открой её на телефоне."; } });
         copy.Width = 270; copy.Height = 48; copy.BackColor=DesktopTheme.Text;copy.ForeColor=Background;left.Controls.Add(copy);
         refreshQr = Button("Новый QR-код", (_, _) => GenerateQr()); refreshQr.Width = 270; refreshQr.Height = 48; left.Controls.Add(refreshQr);
         var network = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Width = 280, FlowDirection = FlowDirection.TopDown, WrapContents = false };
@@ -138,7 +138,12 @@ public sealed class MainForm : Form
         right.Controls.Add(startupToggle);
         if (designPreview) startupToggle.Enabled = false;
         right.Controls.Add(Paragraph("Сразу в трей, без открытия окна.", Muted));
-        var favoritesSetup=Button("Избранное для телефона",(_,_)=>ShowFavorites());favoritesSetup.Width=270;right.Controls.Add(favoritesSetup);
+        var shortcutsSettings=new FlowLayoutPanel{Width=270,Height=56,WrapContents=false,Margin=new(0)};
+        var favoritesSetup=Button("Избранное",(_,_)=>ShowFavorites());
+        var scenariosSetup=Button("Сценарии",(_,_)=>ShowScenarios());
+        shortcutsSettings.Controls.Add(favoritesSetup);shortcutsSettings.Controls.Add(scenariosSetup);
+        shortcutsSettings.SizeChanged+=(_,_)=>{favoritesSetup.Width=scenariosSetup.Width=Math.Max(100,(shortcutsSettings.ClientSize.Width-8)/2);favoritesSetup.Margin=new(0,0,8,0);scenariosSetup.Margin=new(0);};
+        right.Controls.Add(shortcutsSettings);
         var browserSetup=Button("Подключить браузер",(_,_)=>ShowBrowserSetup());browserSetup.Width=270;right.Controls.Add(browserSetup);
         var help = Button("Помощь с подключением", (_, _) => ShowHelp()); help.Width = 270; right.Controls.Add(help);
         void FitContents(FlowLayoutPanel panel)
@@ -159,7 +164,7 @@ public sealed class MainForm : Form
         root.Controls.Add(status, 0, 2); root.SetColumnSpan(status, 2);
         updateButton = Button("Проверить обновления", async (_, _) => await UpdateAsync());
         updateButton.Height = 48; root.Controls.Add(updateButton, 0, 3);
-        var footer = Paragraph("Закрытие окна сворачивает пульт в трей.\nВыход и перезапуск — в меню возле часов.", Muted);
+        var footer = Paragraph("Один клик по значку в трее открывает окно.\nВыход и перезапуск — в меню возле часов.", Muted);
         footer.Dock = DockStyle.Fill; footer.Font = new("Segoe UI", 9); root.Controls.Add(footer, 1, 3);
 
         var menu = new ContextMenuStrip();
@@ -173,15 +178,14 @@ public sealed class MainForm : Form
         menu.Items.Add("Перезапустить пульт", null, (_, _) => Restart());
         menu.Items.Add("Выход", null, (_, _) => { exitRequested = true; Close(); });
         tray = new() { Icon = Icon, Text = "parallexity — локальный пульт", ContextMenuStrip = menu, Visible = true };
-        tray.DoubleClick += (_, _) => Restore();
-        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized) Hide(); };
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Restore(); };
+        Resize += (_, _) => { if (!restoring && WindowState == FormWindowState.Minimized) Hide(); };
         timer.Tick += (_, _) =>
         {
             ((ToolStripMenuItem)viewingMenu).Checked=server.ViewingEnabled;
             if (instance.OpenRequested()) Restore();
             if (started && !stopping && !updating && ++networkCheckTicks % 15 == 0) RefreshAddresses();
-            var seconds = Math.Max(0, (int)(expires - DateTimeOffset.UtcNow).TotalSeconds);
-            expiry.Text = seconds > 0 ? $"QR-код действует ещё {seconds} сек." : "Срок истёк — нажми «Новый QR-код»";
+            if (Visible && WindowState != FormWindowState.Minimized) EnsureFreshQr();
         };
         Shown += async (_, _) =>
         {
@@ -275,18 +279,26 @@ public sealed class MainForm : Form
         }
     }
 
-    private void GenerateQr()
+    private void EnsureFreshQr(int minimumSeconds = 0)
+    {
+        if (!started || stopping || updating) return;
+        if (trust.PairingRemaining.TotalSeconds <= minimumSeconds) GenerateQr(false);
+        var seconds = Math.Max(0, (int)Math.Ceiling(trust.PairingRemaining.TotalSeconds));
+        expiry.Text = $"Автообновление QR-кода через {seconds} с";
+    }
+
+    private void GenerateQr(bool announce = true)
     {
         if (!started || address.SelectedItem is null) return;
         var token = trust.CreatePairingToken();
         pairingUrl = address.SelectedItem + "/#pair=" + token;
-        expires = DateTimeOffset.UtcNow.AddMinutes(2);
+
         using var data = QRCodeGenerator.GenerateQrCode(pairingUrl, QRCodeGenerator.ECCLevel.M);
         using var code = new QRCode(data);
         var previous = qr.Image;
         qr.Image = code.GetGraphic(8);
         previous?.Dispose();
-        status.Text = "Новый QR-код готов. Предыдущий больше не действует.";
+        if (announce) status.Text = "Новый QR-код готов. Предыдущий больше не действует.";
     }
 
     private Task<bool> ApproveAsync(string name, string ip)
@@ -321,7 +333,26 @@ public sealed class MainForm : Form
         disconnectButton.Visible = devices.Items.Count > 0;
         if (devices.Items.Count > 0) devices.SelectedIndex = Math.Max(0, devices.Items.Cast<TrustedDevice>().ToList().FindIndex(d => d.Id == selectedId));
     }
-    private void Restore() { Show(); WindowState = FormWindowState.Normal; Activate(); }
+    private void Restore()
+    {
+        if (stopping || IsDisposed || restoring) return;
+        restoring = true;
+        try
+        {
+            ShowInTaskbar = true;
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Normal &&
+                !Screen.AllScreens.Any(screen => screen.WorkingArea.IntersectsWith(new Rectangle(Location, new Size(Width, 32)))))
+                CenterToScreen();
+            EnsureFreshQr(15);
+            var target = OwnedForms.LastOrDefault(form => form.Visible && form.Modal) ?? this;
+            if (target.WindowState == FormWindowState.Minimized) target.WindowState = FormWindowState.Normal;
+            target.BringToFront();
+            target.Activate();
+        }
+        finally { restoring = false; }
+    }
     private void Restart()
     {
         if (stopping) return;
@@ -436,7 +467,7 @@ public sealed class MainForm : Form
         "2. Гостевой Wi-Fi часто запрещает связь между устройствами. Используй обычную домашнюю сеть.\n\n" +
         "3. Если Windows спросит о доступе к сети — разреши parallexity только для частных сетей. Если окно не появилось: Безопасность Windows → Брандмауэр → Разрешить работу с приложением → parallexity.exe → Частная сеть. Изменение правила может потребовать прав администратора.\n\n" +
         "4. Если включён VPN/Throne, проверь, что он разрешает доступ к локальной сети. В списке адресов выбери адрес домашнего подключения.\n\n" +
-        "5. После смены сети перезапусти программу и отсканируй новый QR-код. На заблокированном экране телефона пульт может потерять связь — при открытии страницы она восстановится.\n\n" +
+        "5. Если адрес ПК изменился, отсканируй новый QR-код. На заблокированном экране телефона пульт может потерять связь — при открытии страницы она восстановится.\n\n" +
         "Пульт работает по HTTP в доверенной домашней сети; соединение не шифруется. Не открывай его порт в интернет.",
         "Помощь с подключением", MessageBoxButtons.OK, MessageBoxIcon.Information);
 

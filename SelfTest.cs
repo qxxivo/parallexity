@@ -45,6 +45,7 @@ internal static class SelfTest
         await server.StartAsync(port, true);
         server.ComputerForSettings.Favorites.Add("Музыка","link","https://example.test/music");
         server.ComputerForSettings.Favorites.Add("Сериал","link","https://example.test/series");
+        server.ScenariosForSettings.Add("Кино",new[]{new ScenarioStep("launch",FavoriteId:server.ComputerForSettings.Favorites.Items.Last().Id),new ScenarioStep("volume",Volume:35),new ScenarioStep("viewing",Enabled:true)});
         using var browserTicker=browserDemo?StartBrowserDemo(server):null;
         var url = $"http://127.0.0.1:{server.Port}/#pair={trust.CreatePairingToken()}";
         await File.WriteAllTextAsync(Path.Combine(Environment.CurrentDirectory, "test-preview.json"), JsonSerializer.Serialize(new { url, fake = true }));
@@ -81,6 +82,11 @@ internal static class SelfTest
         try
         {
             var trust = new TrustStore(folder);
+            var initialQr = trust.CreatePairingToken();
+            Check(trust.PairingRemaining > TimeSpan.FromSeconds(110), "Fresh QR has a two-minute lifetime");
+            Check(trust.ConsumePairingToken(initialQr) && trust.PairingRemaining == TimeSpan.Zero, "Consumed QR immediately needs replacement");
+            var nextQr = trust.CreatePairingToken();
+            Check(!trust.ConsumePairingToken(initialQr) && trust.ConsumePairingToken(nextQr), "Refreshed QR invalidates previous link");
             var fake = new FakeControls();
             var approved = true;
             var inputEnabled = false;
@@ -125,6 +131,45 @@ internal static class SelfTest
             Check(server.ComputerForSettings.Execute(new("launch",savedId))&&!server.ComputerForSettings.Execute(new("launch",savedId)),"Demo launch acknowledges saved favorite and rejects rapid repeats without starting software");
             savedFavorites.Remove(savedId);
             Check(!server.ComputerForSettings.Execute(new("launch",savedId))&&new FavoriteStore(folder).Items.Length==0,"Deleted favorite cannot be launched and removal persists");
+            var launchInfo=ComputerHub.LaunchInfo(new(Guid.NewGuid().ToString("N"),"App","app",Path.Combine(folder,"app with spaces.exe")));
+            Check(launchInfo.WorkingDirectory==folder&&launchInfo.Arguments==""&&launchInfo.UseShellExecute,"App launcher uses its own folder without adding command-line arguments");
+            var sceneStore=new ScenarioStore(Path.Combine(folder,"scene-fixture"));
+            var sceneSteps=new[]{new ScenarioStep("volume",Volume:35),new ScenarioStep("viewing",Enabled:true),new ScenarioStep("timer-screen",Minutes:15)};
+            sceneStore.Add("Кино",sceneSteps);var scene=sceneStore.Items.Single();
+            Check(new ScenarioStore(Path.Combine(folder,"scene-fixture")).Items.Single().Steps.SequenceEqual(sceneSteps),"Scenario definitions survive reopening");
+            sceneStore.Update(scene.Id,"Кино — обновлено",sceneSteps);
+            Check(sceneStore.Items.Length==1&&new ScenarioStore(Path.Combine(folder,"scene-fixture")).Items.Single() is{Id:var editedId,Name:"Кино — обновлено"}&&editedId==scene.Id,"Scenario editing preserves ID and persists without duplicate entries");
+            Check(!ScenarioStore.Valid(scene with{Steps=new[]{new ScenarioStep("shell")}})&&!ScenarioStore.Valid(scene with{Steps=new[]{new ScenarioStep("volume",Volume:101)}}),"Scenarios reject arbitrary actions and invalid volume");
+            Check(!ScenarioStore.Valid(scene with{Steps=new[]{new ScenarioStep("volume",Volume:10,FavoriteId:"extra")}})&&!ScenarioStore.Valid(scene with{Steps=new[]{new ScenarioStep("timer-screen",Minutes:241)}}),"Scenario steps reject extraneous payloads and excessive timers");
+            Check(!ScenarioStore.Valid(scene with{Steps=new[]{new ScenarioStep("display-off"),new ScenarioStep("volume",Volume:10)}})&&!ScenarioStore.Valid(scene with{Steps=new[]{new ScenarioStep("viewing",Enabled:true),new ScenarioStep("display-off")}}),"Screen-off must be final and cannot conflict with viewing mode");
+            Check(!ScenarioStore.Valid(scene with{Steps=new[]{new ScenarioStep("timer-screen",Minutes:10),new ScenarioStep("display-off")}}),"Scenario rejects timer plus immediate screen-off");
+            var sceneTrace=new List<string>();var sceneClock=DateTimeOffset.UtcNow;
+            var sceneRunner=new ScenarioRunner(sceneStore,_=>true,_=>true,(step,_)=>{sceneTrace.Add(step.Action);return Task.FromResult(true);},()=>sceneClock);
+            var sceneResult=await sceneRunner.RunAsync(scene.Id,"phone");
+            Check(sceneResult is{Done:true,Completed:3,Total:3}&&sceneTrace.SequenceEqual(new[]{"volume","viewing","timer-screen"}),"Scenario executes steps in order and confirms all results");
+            Check(!(await sceneRunner.RunAsync(scene.Id,"phone")).Done&&sceneTrace.Count==3,"Rapid repeat does not execute the scenario twice");
+            var partialTrace=new List<string>();var partialRunner=new ScenarioRunner(sceneStore,_=>true,_=>true,(step,_)=>{partialTrace.Add(step.Action);return Task.FromResult(step.Action!="viewing");});
+            var partialResult=await partialRunner.RunAsync(scene.Id,"phone");
+            Check(partialResult is{Done:false,Completed:1,Total:3}&&partialTrace.Count==2,"Scenario stops at the failed step and reports completed work");
+            var trustStillValid=true;var revokeCalls=0;
+            var revokeRunner=new ScenarioRunner(sceneStore,_=>trustStillValid,_=>true,(step,_)=>{revokeCalls++;trustStillValid=false;return Task.FromResult(true);});
+            Check((await revokeRunner.RunAsync(scene.Id,"phone")) is{Done:false,Completed:1}&&revokeCalls==1,"Revoking phone trust stops remaining scenario steps");
+            ScenarioRunner? stoppingRunner=null;var stopCalls=0;
+            stoppingRunner=new(sceneStore,_=>true,_=>true,(_,_)=>{stopCalls++;stoppingRunner!.Stop();return Task.FromResult(true);});
+            Check((await stoppingRunner.RunAsync(scene.Id,"phone")) is{Done:false,Completed:1}&&stopCalls==1,"Host shutdown stops remaining scenario steps");
+            Check(!(await stoppingRunner.RunAsync(scene.Id,"phone")).Done&&stopCalls==1,"Stopped host cannot accept another scenario");
+            var resumedRunner=new ScenarioRunner(sceneStore,_=>true,_=>true,(_,_)=>Task.FromResult(true));resumedRunner.Stop();resumedRunner.Resume();
+            Check((await resumedRunner.RunAsync(scene.Id,"phone")).Done,"Scenario runner resumes when server startup retries on another port");
+            var entered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);var releaseScene=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var busyRunner=new ScenarioRunner(sceneStore,_=>true,_=>true,async(_,_)=>{entered.TrySetResult(true);return await releaseScene.Task;});
+            var busyWork=busyRunner.RunAsync(scene.Id,"phone");await entered.Task;
+            Check(!(await busyRunner.RunAsync(scene.Id,"other")).Done,"Parallel scenario request is rejected without running steps");
+            releaseScene.SetResult(true);Check((await busyWork).Done,"Original scenario completes after concurrent rejection");
+            sceneStore.Add("Удалённый ярлык",new[]{new ScenarioStep("launch",FavoriteId:Guid.NewGuid().ToString("N")),new ScenarioStep("volume",Volume:20)});
+            var missingCalls=0;var missingRunner=new ScenarioRunner(sceneStore,_=>true,_=>false,(_,_)=>{missingCalls++;return Task.FromResult(true);});
+            Check((await missingRunner.RunAsync(sceneStore.Items.Last().Id,"phone")) is{Done:false,Completed:0}&&missingCalls==0,"Missing favorite fails before any scenario action");
+            Check(!JsonSerializer.Serialize(sceneStore.Catalog).Contains("Steps"),"Phone scenario catalog does not expose executable step definitions");
+            sceneStore.Remove(scene.Id);Check(!new ScenarioStore(Path.Combine(folder,"scene-fixture")).Items.Any(item=>item.Id==scene.Id),"Scenario removal persists");
             var instanceName = "test-" + Guid.NewGuid().ToString("N");
             using (var owner = new DesktopInstance(instanceName))
             {
@@ -316,6 +361,7 @@ internal static class SelfTest
             Check((await Post("/api/timer",new{minutes=15,action="display-off"})).StatusCode==HttpStatusCode.Unauthorized,"Unpaired phone cannot start timer");
             Check((await Post("/api/browser",new{action="skip-ad"})).StatusCode==HttpStatusCode.Unauthorized,"Unpaired phone cannot control browser");
             Check((await Post("/api/computer",new{action="focus",id="demo-chrome"})).StatusCode==HttpStatusCode.Unauthorized,"Unpaired phone cannot switch windows");
+            Check((await Post("/api/scenario",new{id=new string('a',32)})).StatusCode==HttpStatusCode.Unauthorized,"Unpaired phone cannot run scenarios");
             Check((await Post("/browser/pair",new{token=new string('0',32),name="Browser"})).StatusCode==HttpStatusCode.Forbidden,"Website origin cannot pair browser bridge");
             var extensionOrigin="chrome-extension://"+new string('a',32);
             var apiBridgeCode=server.CreateBrowserCode().Split(':')[1];
@@ -344,6 +390,11 @@ internal static class SelfTest
             Check((await Post("/api/computer",new{action="launch",id="C:\\Windows\\notepad.exe"})).StatusCode==HttpStatusCode.Conflict,"Phone cannot launch a raw executable path");
             Check((await Post("/api/computer",new{action="add",id="example"})).StatusCode==HttpStatusCode.BadRequest,"Phone cannot create launcher entries through command API");
             Check((await Post("/api/computer",new{action="focus",id="demo-chrome"},"https://attacker.invalid")).StatusCode==HttpStatusCode.Forbidden,"Window commands enforce same-origin policy");
+            server.ScenariosForSettings.Add("Тест",new[]{new ScenarioStep("viewing",Enabled:false)});var apiSceneId=server.ScenariosForSettings.Items.Single().Id;
+            Check((await Post("/api/scenario",new{id=apiSceneId})).IsSuccessStatusCode,"Trusted phone can run a locally configured scenario");
+            Check((await Post("/api/scenario",new{id=Guid.NewGuid().ToString("N")})).StatusCode==HttpStatusCode.Conflict,"Unknown scenario returns a failure");
+            Check((await Post("/api/scenario",new{steps=new[]{new{action="display-off"}}})).StatusCode==HttpStatusCode.BadRequest,"Phone cannot submit arbitrary scenario definitions");
+            Check((await Post("/api/scenario",new{id=apiSceneId},"https://attacker.invalid")).StatusCode==HttpStatusCode.Forbidden,"Scenario commands enforce same-origin policy");
             Check((await Post("/api/pair", new { token, name = "Phone" })).StatusCode == HttpStatusCode.Forbidden, "Pairing token cannot be replayed");
             async Task<HttpResponseMessage> ReportCatalog(object body)
             {

@@ -12,34 +12,42 @@
   let computerPending=false;
   async function computerCommand(action,id){
     if(!connected||computerPending)return;
-    const catalog=action==='focus'?state?.computerPanel?.windows:state?.computerPanel?.favorites;
+    const catalog=action==='focus'?state?.computerPanel?.windows:action==='scenario'?state?.computerPanel?.scenarios:state?.computerPanel?.favorites;
     if(!catalog?.some(item=>item.id===id))return;
-    computerPending=true;$('pc-result').textContent=action==='focus'?'Показываем окно…':'Запускаем на ПК…';renderComputer();
-    try{await api('/api/computer',{action,id});$('pc-result').textContent=action==='focus'?'Окно показано на мониторе.':'Запуск передан Windows.';}
-    catch(error){$('pc-result').textContent=error.message;}
+    const feedback=$(action==='scenario'?'pc-scenario-result':'pc-result');feedback.dataset.error='false';
+    computerPending=true;feedback.textContent=action==='focus'?'Показываем окно…':action==='scenario'?'Выполняем сценарий…':'Запускаем на ПК…';renderComputer();
+    try{const result=await api(action==='scenario'?'/api/scenario':'/api/computer',action==='scenario'?{id}:{action,id});feedback.textContent=action==='focus'?'Окно показано на мониторе.':action==='scenario'?'Сценарий выполнен: '+result.completed+' из '+result.total+' шагов.':'Запуск передан Windows.';}
+    catch(error){feedback.dataset.error='true';feedback.textContent=action==='scenario'&&!error.status?'Связь прервалась. Выполнение на ПК могло продолжиться — проверь результат. Повторного запуска не было.':error.message;}
     finally{computerPending=false;await poll();renderComputer();}
   }
   function renderComputer(){
-    const pc=state?.computerPanel,windows=pc?.windows||[],favorites=pc?.favorites||[];
+    const pc=state?.computerPanel,windows=pc?.windows||[],favorites=pc?.favorites||[],scenarios=pc?.scenarios||[];
     $('pc-window-count').textContent=String(windows.length);
     $('pc-windows-empty').classList.toggle('hidden',!!windows.length);
     $('pc-windows-empty').textContent=pc?'Нет доступных окон. Открой приложение на ПК.':'Обнови приложение ПК, чтобы выбирать окна.';
     $('pc-favorites-empty').classList.toggle('hidden',!!favorites.length);
-    for(const [container,items,action]of[[$('pc-windows'),windows,'focus'],[$('pc-favorites'),favorites,'launch']]){
+    $('pc-scenarios-empty').classList.toggle('hidden',!!scenarios.length);
+    const remaining=state?.timer?.remaining||0;
+    $('pc-scenario-timer').classList.toggle('hidden',!remaining);
+    $('pc-scenario-timer-text').textContent=remaining?'Таймер: '+Math.ceil(remaining/60)+' мин · '+(state.timer.action==='display-off'?'погасить экран':'пауза'):'';
+    $('pc-timer-cancel').disabled=!connected||computerPending||extraPending||!remaining;
+    for(const [container,items,action]of[[$('pc-windows'),windows,'focus'],[$('pc-favorites'),favorites,'launch'],[$('pc-scenarios'),scenarios,'scenario']]){
       const key=JSON.stringify(items);
       if(container.dataset.key!==key){container.replaceChildren(...items.map(item=>{
-        const button=document.createElement('button');button.type='button';button.className=action==='focus'?'pc-window':'pc-favorite';
-        const icon=document.createElement('span');icon.className='pc-app-icon';icon.textContent=item.kind==='link'?'↗':(item.app||item.name||'ПК').slice(0,1);
+        const button=document.createElement('button');button.type='button';button.className=action==='focus'?'pc-window':action==='scenario'?'pc-window pc-scenario':'pc-favorite';
+        const icon=document.createElement('span');icon.className='pc-app-icon';icon.textContent=action==='scenario'?'▶':item.kind==='link'?'↗':(item.app||item.name||'ПК').slice(0,1);
         const copy=document.createElement('span');copy.className='pc-window-copy';
         const title=document.createElement('b');title.textContent=item.app||item.name;copy.append(title);
-        if(action==='focus'){const detail=document.createElement('span');detail.textContent=item.title;copy.append(detail);}
+        if(action==='focus'||action==='scenario'){const detail=document.createElement('span');detail.textContent=item.summary||item.title;copy.append(detail);}
         button.append(icon,copy);button.addEventListener('click',()=>computerCommand(action,item.id));return button;
       }));container.dataset.key=key;}
       container.querySelectorAll('button').forEach(button=>button.disabled=!connected||computerPending);
     }
     $('pc-add').disabled=!connected;
   }
-  $('pc-add').addEventListener('click',()=>toast('На ПК открой parallexity → «Избранное для телефона». Добавленные ярлыки появятся здесь автоматически.'));
+  $('pc-add').addEventListener('click',()=>toast('На ПК открой parallexity → «Избранное». Добавленные ярлыки появятся здесь автоматически.'));
+  $('pc-scenario-add').addEventListener('click',()=>toast('В приложении ПК нажми «Сценарии», выбери действия и сохрани. Сценарий появится здесь автоматически.'));
+  $('pc-timer-cancel').addEventListener('click',()=>extraCommand('/api/timer',{minutes:0,action:'cancel'}));
   let lastBrowserCommand='Команды ещё не отправлялись';
   function browserTarget(){return requestedTab?.id??state?.browser?.selectedTab;}
   function browserReady(){return !!state?.browser?.connected&&!!browserTarget()&&state.browser.selectedTab===browserTarget();}
@@ -59,8 +67,18 @@
   let editingVolume = false, volumeTimer = null, pendingVolume = null, volumeSending = false;
   let commandPending = false, textSending = false, toastTimer = null;
   let pollTimer = null, pollFailures = 0, pollAbort = null, wakeRequested = false;
-  const pairToken = new URLSearchParams(location.hash.slice(1)).get('pair');
+  let pairToken = new URLSearchParams(location.hash.slice(1)).get('pair');
   if (pairToken) history.replaceState(null, '', location.pathname);
+  window.addEventListener('hashchange', () => {
+    const next = new URLSearchParams(location.hash.slice(1)).get('pair');
+    if (!next) return;
+    history.replaceState(null, '', location.pathname);
+    pairToken = next;
+    if (!pairing) {
+      $('pair-message').textContent = '';
+      reconnectNow();
+    }
+  });
   $('device-name').value = /iPhone|iPad/.test(navigator.userAgent) ? 'Мой iPhone' : /Android/.test(navigator.userAgent) ? 'Мой Android' : 'Мой телефон';
 
   function paintRange(node) { node.style.setProperty('--fill', node.value + '%'); }
@@ -70,7 +88,7 @@
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) controller.abort();
-    const timer = setTimeout(() => controller.abort(), path === '/api/pair' ? 75000 : path === '/api/browser' ? 12000 : 7000);
+    const timer = setTimeout(() => controller.abort(), path === '/api/pair' ? 75000 : path === '/api/scenario' ? 20000 : path === '/api/browser' ? 12000 : 7000);
     try {
       const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
         headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -168,6 +186,7 @@
     try {
       state = await api('/api/state', undefined, pollAbort.signal);
       pollFailures = 0;
+      pairToken = null;
       setConnection(true, 'Подключено');
       $('pairing').classList.add('hidden'); $('unpaired').classList.add('hidden'); $('remote').classList.remove('hidden'); $('reconnect').classList.add('hidden');
       render();
@@ -178,6 +197,7 @@
       if (error.status === 401) {
         $('reconnect').classList.add('hidden');
         $('remote').classList.add('hidden');
+        $(pairToken ? 'unpaired' : 'pairing').classList.add('hidden');
         $(pairToken ? 'pairing' : 'unpaired').classList.remove('hidden');
       } else {
         $('pairing').classList.add('hidden'); $('unpaired').classList.add('hidden');
@@ -201,7 +221,7 @@
     const diagnostic=state.browser?.diagnostics;
     const statusLabels={'idle':'Подключение вкладки ещё не запрашивалось','connecting':'Подключаем вкладку','ready':'Видеоплеер найден','no-player':'Скрипт подключён, видеоплеер не найден','blocked':'Нет ответа от скриптов вкладки','changed':'Выбор или страница изменились во время подключения'};
     $('browser-diagnostics').textContent=[
-      'Пульт: 0.11.0 · расширение: '+(diagnostic?.version||'не сообщает версию'),
+      'Пульт: 0.12.0 · расширение: '+(diagnostic?.version||'не сообщает версию'),
       'Связь с расширением: '+(state.browser?.connected?'есть':'нет'),
       'Выбрано на телефоне: '+(requestedTab?requestedTab.title+' (№'+requestedTab.id+')':'в этой странице пульта выбор не запрашивался'),
       'Подтверждено расширением: '+(state.browser?.selectedTab?'№'+state.browser.selectedTab+' · '+state.browser.title:'нет выбранной вкладки'),

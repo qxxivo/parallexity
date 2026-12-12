@@ -38,6 +38,15 @@ public sealed class TrustStore
         }
     }
 
+    internal TimeSpan PairingRemaining
+    {
+        get
+        {
+            lock (sync)
+                return pairingToken is null ? TimeSpan.Zero : pairingExpires - DateTimeOffset.UtcNow;
+        }
+    }
+
     public bool ConsumePairingToken(string token)
     {
         lock (sync)

@@ -7,7 +7,7 @@ namespace PhoneRemote;
 
 public record PcWindow(string Id, string App, string Title);
 public record PcFavorite(string Id, string Name, string Kind);
-public record ComputerState(PcWindow[] Windows, PcFavorite[] Favorites);
+public record ComputerState(PcWindow[] Windows, PcFavorite[] Favorites, PcScenario[]? Scenarios=null);
 public record ComputerRequest(string Action, string Id);
 internal record SavedFavorite(string Id, string Name, string Kind, string Target);
 
@@ -59,8 +59,9 @@ internal sealed class ComputerHub
             if(item is null||!FavoriteStore.Valid(item)||DateTimeOffset.UtcNow-lastLaunch<TimeSpan.FromSeconds(2))return false;
             if(item.Kind=="app"&&!File.Exists(item.Target))return false;
             if(demo){lastLaunch=DateTimeOffset.UtcNow;return true;}
-            try{Process.Start(new ProcessStartInfo(item.Target){UseShellExecute=true});lastLaunch=DateTimeOffset.UtcNow;return true;}
+            try{Process.Start(LaunchInfo(item));lastLaunch=DateTimeOffset.UtcNow;return true;}
             catch(Exception error)when(error is System.ComponentModel.Win32Exception or InvalidOperationException or FileNotFoundException){return false;}
         }
     }
+    internal static ProcessStartInfo LaunchInfo(SavedFavorite item)=>new(item.Target){UseShellExecute=true,WorkingDirectory=item.Kind=="app"?Path.GetDirectoryName(item.Target)??"":""};
 }
