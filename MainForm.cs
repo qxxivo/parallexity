@@ -99,7 +99,7 @@ public sealed partial class MainForm : Form
         var right = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = Card, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         rightCard.Controls.Add(right);
         right.Controls.Add(Label("Мои устройства", 17, FontStyle.Bold));
-        right.Controls.Add(Paragraph("Доверенные телефоны с доступом к пульту.", Muted));
+        right.Controls.Add(Paragraph("Доступ действует до отключения телефона здесь.", Muted));
         devices.Size = new(270, 88); devices.BackColor = Card; devices.ForeColor = Color.White; devices.BorderStyle = BorderStyle.None; devices.DisplayMember = "Name";
         devices.DrawMode=DrawMode.OwnerDrawFixed;devices.ItemHeight=48;
         devices.DrawItem+=(_,e)=>
@@ -312,7 +312,7 @@ public sealed partial class MainForm : Form
             Restore();
             using var dialog = new Form { Text = "Подключить телефон?", Size = new(440, 300), StartPosition = FormStartPosition.CenterParent,
                 FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, BackColor = Background, ForeColor = Color.White, Font = Font };
-            var text = new System.Windows.Forms.Label { Text = $"Устройство: {name}\nАдрес: {ip}\n\nРазрешить управление плеерами, громкостью\nи выключение экрана?\nПодтверждай только свой телефон.", Location = new(20, 20), Size = new(400, 155) };
+            var text = new System.Windows.Forms.Label { Text = $"Устройство: {name}\nАдрес: {ip}\n\nРазрешить управление плеерами, громкостью\nи выключение экрана?\nДоступ действует до отзыва на ПК.", Location = new(20, 20), Size = new(400, 155) };
             dialog.Controls.Add(text);
             var yes = Button("Подключить", (_, _) => dialog.DialogResult = DialogResult.Yes); yes.Location = new(20, 195);
             var no = Button("Отклонить", (_, _) => dialog.DialogResult = DialogResult.No); no.Location = new(220, 195);

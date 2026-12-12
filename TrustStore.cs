@@ -12,6 +12,7 @@ public sealed class TrustStore
     private readonly object sync = new();
     private readonly string file;
     private List<TrustedDevice> devices = new();
+    private readonly Dictionary<string, DateTimeOffset> renewed = new();
     private string? pairingToken;
     private DateTimeOffset pairingExpires;
     public event Action? Changed;
@@ -64,6 +65,33 @@ public sealed class TrustStore
         lock (sync) return devices.Any(d => d.Expires > DateTimeOffset.UtcNow && Equal(d.TokenHash, hash));
     }
 
+    // Upgrade only a still-valid session presented by its phone. Never revive stale entries.
+    internal bool TryResume(string? token, out bool refreshCookie)
+    {
+        refreshCookie = false;
+        if (token is not { Length: 64 }) return false;
+        var hash = Hash(token);
+        lock (sync)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var index = devices.FindIndex(d => d.Expires > now && Equal(d.TokenHash, hash));
+            if (index < 0) return false;
+            var device = devices[index];
+            if (device.Expires != DateTimeOffset.MaxValue)
+            {
+                devices[index] = device with { Expires = DateTimeOffset.MaxValue };
+                try { Save(); }
+                catch { devices[index] = device; throw; }
+            }
+            if (!renewed.TryGetValue(device.Id, out var last) || now >= last.AddDays(1) || now < last)
+            {
+                renewed[device.Id] = now;
+                refreshCookie = true;
+            }
+            return true;
+        }
+    }
+
     public string Add(string name, string address)
     {
         string token;
@@ -71,7 +99,7 @@ public sealed class TrustStore
         {
             token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             devices.Add(new(Guid.NewGuid().ToString("N"), Hash(token), name, address,
-                DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(30)));
+                DateTimeOffset.UtcNow, DateTimeOffset.MaxValue));
             Save();
         }
         Changed?.Invoke();
@@ -81,7 +109,7 @@ public sealed class TrustStore
     public TrustedDevice[] Devices { get { lock (sync) return devices.ToArray(); } }
     public void Revoke(string id)
     {
-        lock (sync) { devices.RemoveAll(d => d.Id == id); Save(); }
+        lock (sync) { renewed.Remove(id); devices.RemoveAll(d => d.Id == id); Save(); }
         Changed?.Invoke();
     }
     private void Save()

@@ -82,6 +82,22 @@ internal static class SelfTest
         try
         {
             var trust = new TrustStore(folder);
+            var legacyFolder = Path.Combine(folder,"legacy");
+            var oldStore = new TrustStore(legacyFolder);
+            var activePhone = oldStore.Add("Active","local");
+            var expiredPhone = oldStore.Add("Expired","local");
+            var legacy = oldStore.Devices;
+            legacy[0] = legacy[0] with { Expires = DateTimeOffset.UtcNow.AddDays(1) };
+            legacy[1] = legacy[1] with { Expires = DateTimeOffset.UtcNow.AddDays(-1) };
+            File.WriteAllText(Path.Combine(legacyFolder,"devices.json"),JsonSerializer.Serialize(legacy));
+            var upgraded = new TrustStore(legacyFolder);
+            Check(!upgraded.TryResume(expiredPhone,out var invalidRefresh) && !invalidRefresh,"Expired phones cannot renew");
+            Check(upgraded.TryResume(activePhone,out var firstRefresh) && firstRefresh,"Valid legacy session renews without pairing");
+            Check(upgraded.TryResume(activePhone,out var repeated) && !repeated,"Polling does not constantly rewrite the cookie");
+            var reopened = new TrustStore(legacyFolder);
+            Check(reopened.Devices.Single().Expires==DateTimeOffset.MaxValue && reopened.IsTrusted(activePhone),"Permanent migration survives restart");
+            reopened.Revoke(legacy[0].Id);
+            Check(!reopened.TryResume(activePhone,out _),"Revoked phone cannot renew");
             var initialQr = trust.CreatePairingToken();
             Check(trust.PairingRemaining > TimeSpan.FromSeconds(110), "Fresh QR has a two-minute lifetime");
             Check(trust.ConsumePairingToken(initialQr) && trust.PairingRemaining == TimeSpan.Zero, "Consumed QR immediately needs replacement");
@@ -385,6 +401,8 @@ internal static class SelfTest
             approved = true;
             token = trust.CreatePairingToken();
             Check((await Post("/api/pair", new { token, name = "Phone" })).IsSuccessStatusCode, "Pairing approved on host grants a session");
+            using(var resume = await client.GetAsync("/api/state"))
+                Check(resume.Headers.TryGetValues("Set-Cookie",out var values) && values.Any(v=>v.Contains("max-age=34560000",StringComparison.OrdinalIgnoreCase)),"State request extends the browser lifetime");
             Check((await Post("/api/computer",new{action="focus",id="demo-chrome"})).IsSuccessStatusCode,"Trusted phone can request a demo window without enabling pointer input");
             Check((await Post("/api/computer",new{action="focus",id="closed-window"})).StatusCode==HttpStatusCode.Conflict,"Missing window returns an explicit failure");
             Check((await Post("/api/computer",new{action="launch",id="C:\\Windows\\notepad.exe"})).StatusCode==HttpStatusCode.Conflict,"Phone cannot launch a raw executable path");
@@ -467,6 +485,7 @@ internal static class SelfTest
             using (var request = new HttpRequestMessage(HttpMethod.Post, "/api/command") { Content = JsonContent.Create(new { action = "mute" }) })
                 Check((await client.SendAsync(request)).StatusCode == HttpStatusCode.Forbidden, "Cookie alone is insufficient for POST commands");
             var cookie = cookies.GetCookies(new Uri(baseUrl))["pr_session"]!;
+            Check(cookie.Expires.ToUniversalTime()>DateTime.UtcNow.AddDays(390) && trust.Devices.Single().Expires==DateTimeOffset.MaxValue,"Persistent phone cookie and unbounded PC trust");
             Check(cookie.HttpOnly, "Session cookie is HttpOnly");
             Check(!File.ReadAllText(Path.Combine(folder, "devices.json")).Contains(cookie.Value), "Device store keeps token hashes, not bearer secrets");
             Check(new TrustStore(folder).IsTrusted(cookie.Value), "Pairing survives host restart");

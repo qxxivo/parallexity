@@ -161,13 +161,14 @@ public sealed class RemoteServer : IAsyncDisposable
             if (name.Length == 0) name = "Телефон";
             if (!await approve(name, address)) return Results.Json(new { error = "Подключение не подтверждено на ПК. Отсканируй текущий QR-код на ПК." }, statusCode: 403);
             var token = trust.Add(name, address);
-            context.Response.Cookies.Append("pr_session", token, new CookieOptions
-            { HttpOnly = true, SameSite = SameSiteMode.Strict, Path = "/", MaxAge = TimeSpan.FromDays(30), IsEssential = true });
+            RememberPhone(context, token);
             return Results.Ok(new { paired = true });
         });
         instance.MapGet("/api/state", async (HttpContext context) =>
         {
-            if (!trust.IsTrusted(context.Request.Cookies["pr_session"])) return Results.Unauthorized();
+            var session = context.Request.Cookies["pr_session"];
+            if (!trust.TryResume(session, out var refresh)) return Results.Unauthorized();
+            if (refresh) RememberPhone(context, session!);
             viewing.CheckTrust(ActiveOwner);
             return Results.Ok((await controls.ReadAsync()) with { InputEnabled = allowInput(), Timer=pcTimer.State, Browser=browser.State, ViewingMode=viewing.Enabled,ComputerPanel=computer.Read() with{Scenarios=scenarios.Store.Catalog} });
         });
@@ -247,6 +248,13 @@ public sealed class RemoteServer : IAsyncDisposable
         await instance.StartAsync();
         if (port == 0) Port = new Uri(instance.Urls.First()).Port;
     }
+
+    private static void RememberPhone(HttpContext context, string token) =>
+        context.Response.Cookies.Append("pr_session", token, new CookieOptions
+        {
+            HttpOnly = true, SameSite = SameSiteMode.Strict, Path = "/",
+            MaxAge = TimeSpan.FromDays(400), IsEssential = true
+        });
 
     private Task<bool> ExecuteDesktopAsync(RemoteCommand command)
     {
