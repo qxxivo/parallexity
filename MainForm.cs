@@ -145,6 +145,7 @@ public sealed partial class MainForm : Form
         shortcutsSettings.SizeChanged+=(_,_)=>{favoritesSetup.Width=scenariosSetup.Width=Math.Max(100,(shortcutsSettings.ClientSize.Width-8)/2);favoritesSetup.Margin=new(0,0,8,0);scenariosSetup.Margin=new(0);};
         right.Controls.Add(shortcutsSettings);
         var browserSetup=Button("Подключить браузер",(_,_)=>ShowBrowserSetup());browserSetup.Width=270;right.Controls.Add(browserSetup);
+        right.Controls.Add(Button("Виджеты iPhone", (_, _) => ShowWidgets()));
         var help = Button("Помощь с подключением", (_, _) => ShowHelp()); help.Width = 270; right.Controls.Add(help);
         void FitContents(FlowLayoutPanel panel)
         {

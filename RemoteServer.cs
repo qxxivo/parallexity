@@ -27,6 +27,9 @@ public sealed class RemoteServer : IAsyncDisposable
     private readonly ViewingMode viewing;
     private readonly ComputerHub computer;
     internal ComputerHub ComputerForSettings=>computer;
+    internal WidgetStore Widgets { get; }
+    private bool ActiveOwner(string owner) => owner.StartsWith("widget-", StringComparison.Ordinal)
+        ? Widgets.Active(owner) : trust.IsTrusted(owner);
     private readonly ScenarioRunner scenarios;
     internal ScenarioStore ScenariosForSettings=>scenarios.Store;
     private readonly Func<DateTimeOffset>? timerClock;
@@ -41,7 +44,8 @@ public sealed class RemoteServer : IAsyncDisposable
 
     public RemoteServer(TrustStore trust, IDesktopControls controls, Func<string, string, Task<bool>> approve, Func<bool>? allowInput = null, ViewingMode? viewingMode = null, Func<DateTimeOffset>? timerClock = null)
     { this.trust = trust; this.controls = controls; this.approve = approve; this.allowInput = allowInput ?? (() => false); browser=new(file:Path.Combine(trust.Folder,"browser-bridge.txt")); viewing=viewingMode??new(); this.timerClock=timerClock;computer=new(trust.Folder,controls is not DesktopControls);
-      scenarios=new(new ScenarioStore(trust.Folder),trust.IsTrusted,id=>computer.Favorites.Items.Any(item=>item.Id==id),async(step,owner)=>step.Action switch
+      Widgets = new(trust.Folder);
+      scenarios=new(new ScenarioStore(trust.Folder),ActiveOwner,id=>computer.Favorites.Items.Any(item=>item.Id==id),async(step,owner)=>step.Action switch
       {"launch"=>await Task.Run(()=>computer.Execute(new("launch",step.FavoriteId!))),"volume"=>await controls.ExecuteAsync(new("volume",Volume:step.Volume)),"viewing"=>viewing.Set(step.Enabled!.Value,owner),"timer-screen"=>pcTimer?.Start(new(step.Minutes!.Value,"display-off"),owner)==true,"display-off"=>await ExecuteDesktopAsync(new("display-off")),_=>false}); }
 
     public async Task StartAsync(int port = 8765, bool loopbackOnly = false)
@@ -58,7 +62,7 @@ public sealed class RemoteServer : IAsyncDisposable
         });
         var instance = builder.Build();
         app = instance;
-        pcTimer = new PcTimer(trust.IsTrusted, async (action,session)=>
+        pcTimer = new PcTimer(ActiveOwner, async (action,session)=>
         {
             // Finishing a viewing timer restores normal idle behavior before its action.
             if(!viewing.Set(false))return false;
@@ -70,7 +74,7 @@ public sealed class RemoteServer : IAsyncDisposable
         dragTimer = new System.Threading.Timer(async _ =>
         {
             if (Interlocked.Exchange(ref checkingDrag, 1) != 0) return;
-            try { viewing.CheckTrust(trust.IsTrusted); await input.ExpireAsync(); } catch { /* Shutdown may interrupt a Windows input call. */ }
+            try { viewing.CheckTrust(ActiveOwner); await input.ExpireAsync(); } catch { /* Shutdown may interrupt a Windows input call. */ }
             finally { Volatile.Write(ref checkingDrag, 0); }
         }, null, 100, 100);
         instance.Use(async (context, next) =>
@@ -115,6 +119,8 @@ public sealed class RemoteServer : IAsyncDisposable
             }
         });
 
+        instance.MapGet("/setup", () => Asset("setup.html", "text/html; charset=utf-8"));
+        instance.MapGet("/setup.js", () => Asset("setup.js", "text/javascript; charset=utf-8"));
         instance.MapGet("/", () => Asset("index.html", "text/html; charset=utf-8"));
         instance.MapGet("/app.css", () => Asset("app.css", "text/css; charset=utf-8"));
         instance.MapGet("/design-tokens.css", () => Asset("design-tokens.css", "text/css; charset=utf-8"));
@@ -127,6 +133,22 @@ public sealed class RemoteServer : IAsyncDisposable
             var name = $"icon-{size}.png";
             instance.MapGet("/" + name, () => Asset(name, "image/png"));
         }
+        instance.MapPost("/widget", async (HttpContext context) =>
+        {
+            var request = context.Request;
+            if (request.Headers.ContainsKey("Origin") || request.Headers.ContainsKey("Sec-Fetch-Site") ||
+                request.QueryString.HasValue) return Results.StatusCode(403);
+            if (!request.HasJsonContentType()) return Results.StatusCode(415);
+            var input = await request.ReadFromJsonAsync<WidgetRequest>();
+            var grant = Widgets.Authorize(input?.Key, out var busy);
+            if (grant == null) return Results.StatusCode(busy ? 429 : 401);
+            var owner = "widget-" + grant.Id;
+            if (grant.Action == "display-off")
+                return Widgets.Active(owner) && await ExecuteDesktopAsync(new("display-off"))
+                    ? Results.Ok(new { done = true }) : Results.StatusCode(409);
+            var result = await scenarios.RunAsync(grant.Action, owner);
+            return Results.Json(result, statusCode: result.Done ? 200 : 409);
+        });
         instance.MapPost("/api/pair", async (HttpContext context) =>
         {
             var address = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
@@ -146,7 +168,7 @@ public sealed class RemoteServer : IAsyncDisposable
         instance.MapGet("/api/state", async (HttpContext context) =>
         {
             if (!trust.IsTrusted(context.Request.Cookies["pr_session"])) return Results.Unauthorized();
-            viewing.CheckTrust(trust.IsTrusted);
+            viewing.CheckTrust(ActiveOwner);
             return Results.Ok((await controls.ReadAsync()) with { InputEnabled = allowInput(), Timer=pcTimer.State, Browser=browser.State, ViewingMode=viewing.Enabled,ComputerPanel=computer.Read() with{Scenarios=scenarios.Store.Catalog} });
         });
         instance.MapPost("/api/scenario",async(HttpContext context)=>

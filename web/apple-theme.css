@@ -61,3 +61,8 @@ select,input:not([type=range]):not([type=checkbox]):not([type=radio]),textarea{f
 #pc-scenario-timer{border-top:.5px solid var(--px-line);margin-top:12px;padding-top:4px}
 #pc-scenario-timer button{width:100%;font-size:14px}
 #pc-scenario-result:empty{display:none}#pc-scenario-result[data-error=true],#pc-result[data-error=true]{color:var(--px-text);font-weight:600}
+#guide h2{margin:24px 0 8px}
+#guide h2:first-child{margin-top:0}
+#guide input{user-select:text;-webkit-user-select:text;margin:6px 0 10px}
+#guide button{width:100%;margin-bottom:10px}
+#guide p{line-height:1.45;margin-bottom:14px}

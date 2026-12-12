@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Виджет iPhone · parallexity</title>
+<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/design-tokens.css"><link rel="stylesheet" href="/apple-theme.css">
+<script src="/setup.js" defer></script></head>
+<body><main>
+<header><a class="brand" href="/"><img src="/icon.svg" width="34" height="34" alt="">parallexity</a></header>
+<h1>Виджет iPhone</h1>
+<p id="missing">Сканируй QR-код из раздела «Виджеты iPhone» на ПК. Если ты уже закрыл окно, отзови старый ключ и создай новый.</p>
+<section class="card hidden" id="guide">
+<h2>1. Создай команду</h2>
+<p>В приложении «Команды» нажми «+» и добавь действие «Получить содержимое URL». Вставь этот адрес в поле URL.</p>
+<label for="endpoint">Адрес ПК</label><input id="endpoint" readonly><button type="button" class="secondary" id="copy-url">Скопировать адрес</button>
+<h2>2. Добавь ключ</h2>
+<p>Раскрой параметры действия. Выбери метод <b>POST</b> и тело запроса <b>JSON</b>. Добавь поле типа «Текст». Назови его <b>key</b> маленькими буквами и вставь значение ниже.</p>
+<label for="secret">Личный ключ</label><input id="secret" readonly autocomplete="off" spellcheck="false"><button type="button" class="secondary" id="copy-key">Скопировать ключ</button>
+<p class="hint">Не делись ключом и командой. Запрос идёт по HTTP без шифрования. Используй только домашнюю сеть.</p>
+<h2>3. Добавь виджет</h2>
+<p>Назови и сохрани команду. Запусти её один раз и разреши подключение к ПК. Действие выполнится сразу.</p>
+<p>На экране «Домой» удерживай свободное место → «Изменить» → «Добавить виджет» → «Команды». Удерживай виджет, выбери «Изменить виджет» и укажи свою команду.</p>
+<p class="hint">Если адрес ПК изменился, замени только адрес в команде. Отозвать ключ можно в окне «Виджеты iPhone» на ПК.</p>
+</section></main></body></html>

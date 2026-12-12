@@ -473,6 +473,35 @@ internal static class SelfTest
             trust.Revoke(trust.Devices[0].Id);
             Check((await client.GetAsync("/api/state")).StatusCode == HttpStatusCode.Unauthorized, "Revoked phone loses access immediately");
             Check(!new TrustStore(folder).IsTrusted(cookie.Value), "Revocation persists on disk");
+            var widgets = server.Widgets;
+            var screenKey = widgets.Create("Screen","display-off");
+            var beforeSetup = fake.Commands;
+            Check((await client.GetStringAsync("/setup")).Contains("Получить содержимое URL") &&
+                (await client.GetStringAsync("/setup.js")).Contains("replaceState") &&
+                (await client.GetAsync("/widget")).StatusCode == HttpStatusCode.MethodNotAllowed &&
+                beforeSetup == fake.Commands, "Scanning the setup page never executes a widget");
+            Check(!File.ReadAllText(Path.Combine(folder,"widgets.json")).Contains(screenKey) &&
+                new WidgetStore(folder).Authorize(screenKey,out _)?.Action=="display-off","Only widget hashes persist across restart");
+            Check(!trust.IsTrusted(screenKey) && (await Post("/widget",new{key=screenKey})).StatusCode==HttpStatusCode.Forbidden,
+                "Widget keys cannot authenticate as phones and web origins cannot trigger widgets");
+            Check((await client.PostAsJsonAsync("/widget",new{key="bad"})).StatusCode==HttpStatusCode.Unauthorized &&
+                fake.Commands==beforeSetup,"Invalid widget secret has no effect");
+            Check((await client.PostAsJsonAsync("/widget",new{key=screenKey,action="mute"})).IsSuccessStatusCode &&
+                fake.LastCommand?.Action=="display-off","Key is bound to the PC-selected action only");
+            Check((await client.PostAsJsonAsync("/widget",new{key=screenKey})).StatusCode==HttpStatusCode.TooManyRequests &&
+                fake.Commands==beforeSetup+1,"Double tap does not execute twice");
+            widgets.Revoke(widgets.Items.Single().Id);
+            Check((await client.PostAsJsonAsync("/widget",new{key=screenKey})).StatusCode==HttpStatusCode.Unauthorized &&
+                new WidgetStore(folder).Items.Length==0,"Widget revocation persists");
+            server.ScenariosForSettings.Add("Widget test",[new("volume",Volume:29),new("timer-screen",Minutes:2)]);
+            var sceneKey=widgets.Create("Movie",server.ScenariosForSettings.Items.Last().Id);
+            await Task.Delay(2100);
+            Check((await client.PostAsJsonAsync("/widget",new{key=sceneKey})).IsSuccessStatusCode &&
+                fake.LastCommand is {Action:"volume",Volume:29},"Widget runs saved scenario without browser cookie");
+            widgets.Revoke(widgets.Items.Single().Id);
+            serverClock=serverClock.AddMinutes(3);
+            await server.TickTimerAsync();
+            Check(fake.LastCommand?.Action=="volume","Revocation prevents deferred widget screen action");
             var live = NativeAudio.Read();
             Check(live.Volume is >= 0 and <= 100, "Windows audio read is valid and does not change volume");
             results.Add(new { name = "Windows audio device", available = live.Available, volume = live.Volume });
